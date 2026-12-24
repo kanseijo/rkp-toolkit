@@ -652,14 +652,14 @@ fi
 
 # 到 Google RKP 服务的连通性 / reachability of the Google RKP service
 #
-# 直连最多等 15 秒；不通再测小米代理。issue.sh 探测过的话会通过 RKP_SERVER
-# 传进来，这里直接复用，不重复探测。
-# Direct for at most 15s, then the Xiaomi proxy. If issue.sh already probed,
-# it passes the result in RKP_SERVER and this is reused without probing again.
+# 直连最多等 10 秒；不通再测小米代理。若 RKP_SERVER 已设置则直接复用，
+# 不重复探测。
+# Direct for at most 10s, then the Xiaomi proxy. If RKP_SERVER is already set,
+# it is reused without probing again.
 rkp_probe_server() {
     for _b in "https://remoteprovisioning.googleapis.com" \
               "https://deviceapi.micloud.xiaomi.net/proxyGoogle"; do
-        _code=$(curl -s -o /dev/null -w "%{http_code}" -m 15 -X POST \
+        _code=$(curl -s -o /dev/null -w "%{http_code}" -m 10 -X POST \
                     -H "Content-Type: application/cbor" --data-binary "" \
                     "$_b/v1:fetchEekChain" 2>/dev/null) || _code=""
         case "$_code" in

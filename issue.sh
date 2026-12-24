@@ -18,23 +18,6 @@ if [ "$(id -u)" = "0" ]; then
 fi
 
 
-# ---- RKP 服务器探测：直连 15 秒，不通再测小米代理 ----
-# 结果通过 RKP_SERVER 传给 setup.sh 和 rkp_toolkit.py，避免重复探测。
-# Probe once (direct 15s, then the Xiaomi proxy) and pass the result to
-# setup.sh and rkp_toolkit.py through RKP_SERVER so they do not probe again.
-if [ -z "${RKP_SERVER:-}" ] && command -v curl >/dev/null 2>&1; then
-    for _rkp_base in https://remoteprovisioning.googleapis.com \
-                     https://deviceapi.micloud.xiaomi.net/proxyGoogle; do
-        _rkp_code=$(curl -s -o /dev/null -w "%{http_code}" -m 15 -X POST \
-                        -H "Content-Type: application/cbor" --data-binary "" \
-                        "$_rkp_base/v1:fetchEekChain" 2>/dev/null) || _rkp_code=""
-        case "$_rkp_code" in
-            2*|4*) RKP_SERVER="$_rkp_base"; break ;;
-        esac
-    done
-    if [ -n "${RKP_SERVER:-}" ]; then export RKP_SERVER; fi
-fi
-
 DIR=$(cd "$(dirname "$0")" && pwd)
 OUT="${1:-$HOME/rkp_out}"
 TP=/data/data/com.termux/files/usr
