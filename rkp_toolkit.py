@@ -330,42 +330,54 @@ def api_post(path, data, timeout=60):
 
 
 def net_probe(timeout=5):
-    """并发测量直连与各代理的 fetchEekChain 延迟。
-    Probe the direct route and each proxy concurrently.
+    """探测签发服务器：直连可用就直接用，不再测代理。
+    Probe the signing server: if the direct route works it is used as-is and
+    the proxies are not tested at all.
 
-    并发而非串行：直连被墙时会一直等到超时，串行会让用户白等。
-    Concurrent rather than sequential: a blocked direct route waits for its
-    timeout, and probing in series would make the user wait for nothing.
+    规则 / Rule:
+      1. 先测直连（Google 官方）/ probe the direct route (official Google) first
+      2. 直连成功 → 立即返回，不再测小米代理
+         direct works -> return immediately, do not probe the Xiaomi proxy
+      3. 直连失败 → 并发测各代理并选最快的
+         direct failed -> probe proxies concurrently and pick the fastest
 
     返回 / returns: [(名称, 基准 URL, 毫秒, 是否成功, 响应字节数), ...]
     """
     payload = cbor_dumps({"fingerprint": DEFAULT_FP, "id": 42})
-    targets = [("direct", SERVER_DEFAULT)]
-    targets += [(name, url) for name, url in sorted(PROXIES.items())]
 
-    results = [None] * len(targets)
-
-    def work(idx, base):
+    def probe(base, tmo):
         url = f"{base}{RPC_PREFIX}:fetchEekChain"
         t0 = time.monotonic()
         try:
-            reply = http_post(url, payload, timeout=timeout)
+            reply = http_post(url, payload, timeout=tmo)
             ms = int((time.monotonic() - t0) * 1000)
-            results[idx] = (ms, bool(reply), len(reply))
+            return (ms, bool(reply), len(reply))
         except Exception:
             ms = int((time.monotonic() - t0) * 1000)
-            results[idx] = (ms, False, 0)
+            return (ms, False, 0)
+
+    # 1) 直连 / direct first
+    ms, ok, n = probe(SERVER_DEFAULT, timeout)
+    out = [("direct", SERVER_DEFAULT, ms, ok, n)]
+    if ok:
+        return out
+
+    # 2) 直连不可用才测代理 / only probe proxies when direct fails
+    items = sorted(PROXIES.items())
+    results = [None] * len(items)
+
+    def work(idx, base):
+        results[idx] = probe(base, timeout)
 
     threads = []
-    for i, (_name, base) in enumerate(targets):
+    for i, (_name, base) in enumerate(items):
         t = threading.Thread(target=work, args=(i, base), daemon=True)
         t.start()
         threads.append(t)
     for t in threads:
         t.join(timeout + 5)
 
-    out = []
-    for i, (name, base) in enumerate(targets):
+    for i, (name, base) in enumerate(items):
         r = results[i] if results[i] else (0, False, 0)
         out.append((name, base, r[0], r[1], r[2]))
     return out
@@ -1434,6 +1446,18 @@ def _enable_archive(workdir):
 
 
 def main():
+    # ---- 不要以 root 运行 / do not run as root ----
+    # 以 root 运行会让产物属主变成 root，后续普通用户读不了；
+    # 而且工具内部本来就会按需调用 su。
+    # Running as root leaves artifacts owned by root, unreadable to the normal
+    # user; the tool already invokes su internally when it needs to.
+    if os.geteuid() == 0:
+        die("请不要以 root 运行 / do not run as root\n"
+            "    请用普通 Termux 用户执行 / run it as the normal Termux user\n"
+            "    工具内部会按需调用 su / su is invoked internally when needed\n"
+            "    以 root 运行会导致文件属主错误等问题 / "
+            "running as root causes ownership problems")
+
     ap = argparse.ArgumentParser(description="RKP 签发工具链")
     ap.add_argument("cmd", nargs="?", default="all",
                     choices=["all", "check", "probe", "issue", "keybox", "verify"])

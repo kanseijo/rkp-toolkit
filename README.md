@@ -12,6 +12,7 @@ packages them into a `keybox.xml` usable by TEESimulator.
 | Section | What it covers |
 |---|---|
 | [Support Status](#support-status) | **start here**: tested devices |
+| [Known Issues](#known-issues) | **ColorOS / HyperOS 17 cannot provision** |
 | [Requirements](#requirements) | Termux version, root, network |
 | [Quick Start](#quick-start) | just download a Release |
 | [Build from Source](#build-from-source) | modify or audit |
@@ -44,6 +45,42 @@ Recorded from actual testing, not a promise.
 
 Both failures are **not defects in this tool**: as long as one unmodified device
 succeeds, the toolchain itself is fine.
+
+---
+
+## Known Issues
+
+### Vendor OSes have started blocking RKP provisioning
+
+Some vendor builds have **closed the provisioning path this tool uses**. On
+those devices signing fails no matter what the tool does — it is not a defect
+of this tool.
+
+| OS | Android version | Status |
+|---|---|---|
+| ColorOS | 17 | **Fixed — cannot provision** (OPPO, OnePlus) |
+| realme UI | 17 | **Not confirmed** — realme runs a modified ColorOS-based system, so the ColorOS 17 fix cannot be taken as proof that realme is fixed too |
+| HyperOS | 17 | **Fixed — cannot provision** (Xiaomi, Redmi) |
+
+### Android 12+ is a theoretical range
+
+Support for Android 12 and newer is **theoretical**. Whether a particular device
+works can only be established by trying it, and the range that actually works
+may be narrow. Things that can break it:
+
+- the vendor's OS closing the RKP provisioning path (see above)
+- Google-side patches and changes to the provisioning server
+- the device's own system build and its RKP HAL implementation
+- side effects of unlocking the bootloader
+
+A device that worked yesterday may stop working after a system update.
+
+### Bootloader unlock and physical fuses
+
+Unlocking the bootloader can leave permanent side effects. On some vendors
+(e.g. Samsung) unlocking **blows a physical fuse**, which can affect
+attestation for good. On others — OPPO, OnePlus, realme, Xiaomi, Redmi, ROG,
+and similar — unlocking does **not** blow a physical fuse.
 
 ---
 
@@ -83,16 +120,31 @@ echo $TERMUX_VERSION
 
 | Requirement | Notes |
 |---|---|
-| Android 12 or newer | needs the RKP HAL |
+| Android 12 or newer | needs the RKP HAL — **theoretical range, see [Known Issues](#known-issues)** |
 | rooted device | root is required to reach the RKP HAL |
 | Google reachable | `remoteprovisioning.googleapis.com` |
 
 ### Restricted networks
 
-**By default the tool probes both routes first and uses the faster one.** The
-probes run concurrently, so a blocked direct route does not stall you: it is
-capped at 5 seconds, and the proxy is picked as soon as it answers. Nothing else
-needs to be configured.
+**By default the tool tries the direct route first.** If the official Google
+endpoint is reachable it is used immediately and the proxy is never tested.
+Only when the direct route fails does the tool probe the proxies and pick the
+fastest one. Nothing needs to be configured.
+
+```
+[i] 网络探测 / network probe
+[i]     直连 / direct        148 ms  699 bytes
+[OK] → 使用直连（更快）/ using direct (148 ms)
+```
+
+When the direct route is blocked:
+
+```
+[i] 网络探测 / network probe
+[i]     直连 / direct       5003 ms  失败 / failed
+[i]     代理 / micloud       279 ms  699 bytes
+[OK] → 使用 micloud 代理（更快）/ using micloud (279 ms)
+```
 
 To choose explicitly:
 
@@ -101,16 +153,6 @@ To choose explicitly:
 ./issue.sh --proxy direct      # 只用直连 / direct only
 ./issue.sh --proxy micloud     # 强制走小米代理 / force the Xiaomi proxy
 RKP_SERVER=https://deviceapi.micloud.xiaomi.net/proxyGoogle ./issue.sh
-```
-
-With `--proxy auto` the tool times a real `fetchEekChain` call against both
-routes and uses whichever is faster:
-
-```
-[i] 网络探测 / network probe
-[i]     直连 / direct        148 ms  699 bytes
-[i]     代理 / micloud       279 ms  699 bytes
-[OK] → 使用直连（更快）/ using direct (148 ms)
 ```
 
 `micloud` maps to `https://deviceapi.micloud.xiaomi.net/proxyGoogle`, a
@@ -303,9 +345,11 @@ missing.
 
 ### How benchmarking works
 
-It measures the round-trip time of `$base/termux-main/dists/stable/Release` for
-every candidate mirror and picks the fastest. Latencies are measured from the
-device, so results differ per network.
+It measures **download throughput**, not latency: the first 32 KB of
+`$base/termux-main/dists/stable/main/binary-aarch64/Packages.gz` is fetched from
+every candidate mirror, concurrently, and the fastest one wins. Low latency does
+not imply high bandwidth, so the speed of a real download is what matters.
+Each probe is capped at 8 seconds and never downloads the whole file.
 
 ### What gets written
 

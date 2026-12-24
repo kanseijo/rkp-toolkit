@@ -23,6 +23,19 @@
 
 set -e
 
+# ---- 不要以 root 运行 / do not run as root ----
+# 以 root 运行会让产物属主变成 root，后续普通用户读不了；
+# 而且工具内部本来就会按需调用 su。
+# Running as root leaves artifacts owned by root, unreadable to the normal
+# user; the tool already invokes su internally when it needs to.
+if [ "$(id -u)" = "0" ]; then
+    echo "[X] 请不要以 root 运行本脚本 / do not run this script as root" >&2
+    echo "    请用普通 Termux 用户执行 / run it as the normal Termux user" >&2
+    echo "    脚本内部会按需调用 su / su is invoked internally when needed" >&2
+    exit 1
+fi
+
+
 PREFIX_DIR="${PREFIX:-/data/data/com.termux/files/usr}"
 SOURCES="$PREFIX_DIR/etc/apt/sources.list"
 BACKUP="$SOURCES.rkp.bak"
@@ -153,72 +166,102 @@ global|官方源站|https://packages.termux.dev/apt|
 # ============================================================================
 # 2. 测速 / benchmarking
 #
-# 只请求 Release 文件（几十 KB），改用它测真实连接延迟。
-# Only the Release file is fetched (tens of KB); it reflects real latency.
+# 测下载速度而不是延迟：延迟低不代表带宽大。
+# Measure download throughput, not latency: low RTT does not mean high bandwidth.
+#
+# 只取 Packages.gz 的前 32KB —— 样本够大能反映带宽，又不会完整下载 700KB+ 的文件，
+# 单次最坏 8 秒，且并发进行。
+# Only the first 32KB of Packages.gz: big enough to reflect bandwidth, without
+# pulling the whole 700KB+ file; 8s worst case per mirror, run concurrently.
 # ============================================================================
 bench_one() {
     # $1 = base url
-    # 输出 / prints: "<毫秒> <http_code>"，失败返回空
-    # main 仓库的 Release 路径 / Release path of the main repo
-    _url="$1/termux-main/dists/stable/Release"
-    _out=$(curl -s -o /dev/null \
-                -w "%{http_code} %{time_total}" \
-                -m 10 --connect-timeout 5 \
+    # 输出 / prints: 字节/秒（bytes/s），失败返回 1
+    _url="$1/termux-main/dists/stable/main/binary-aarch64/Packages.gz"
+    _out=$(curl -sSL -o /dev/null \
+                --max-time 8 --connect-timeout 4 \
+                -r 0-32767 \
+                -w "%{http_code} %{speed_download}" \
                 "$_url" 2>/dev/null) || return 1
     _code=${_out%% *}
-    _time=${_out##* }
-    [ "$_code" = "200" ] || return 1
-    # 秒 -> 毫秒（整数，避免依赖 bc）
-    # seconds -> milliseconds as an integer, without needing bc
-    _ms=$(awk "BEGIN{printf \"%d\", $_time*1000}")
-    echo "$_ms"
+    _speed=${_out##* }
+    case "$_code" in
+        200|206) ;;
+        *) return 1 ;;
+    esac
+    printf '%.0f' "$_speed"
 }
 
-say "正在测速 / benchmarking mirrors ..."
+say "正在测速（下载速度）/ benchmarking mirrors (download speed) ..."
 say "当前模式 / mode: $MODE"
 echo
 
 BEST_TAG=""
 BEST_NAME=""
 BEST_URL=""
-BEST_MS=999999
+BEST_SPEED=0
 
-# 临时结果文件（不依赖 bash 数组，兼容 sh）
-# Temp file instead of a bash array, for POSIX sh compatibility.
-RESULT_FILE=$(mktemp "${TMPDIR:-/tmp}/rkp_mirrors.XXXXXX") || die "mktemp 失败 / failed"
+# 并发测速：串行时 9 个镜像每个最坏 8 秒，要等一分多钟。
+# Concurrent: in series, nine mirrors at up to 8s each would take over a minute.
+RESULT_DIR=$(mktemp -d "${TMPDIR:-/tmp}/rkp_mirrors.XXXXXX") || die "mktemp 失败 / failed"
 
-printf '%s%-4s %-18s %-10s %s%s\n' "$D" "" "镜像 / mirror" "延迟 / RTT" "URL" "$N"
-
+# 先把过滤后的列表写进文件：若直接用管道，while 会跑在子 shell 里，
+# 其中的后台任务在 wait 时已经脱离，等不到结果。
+# Write the filtered list to a file first: with a pipeline the while loop runs
+# in a subshell, so its background jobs are not waited on by the outer `wait`.
+FILTERED=$(mktemp "${TMPDIR:-/tmp}/rkp_list.XXXXXX") || die "mktemp 失败 / failed"
 echo "$MIRRORS" | while IFS='|' read -r tag name url _rest; do
     [ -z "$name" ] && continue
-
-    # 模式过滤 / filter by mode
     if [ "$MODE" = "cn" ] && [ "$tag" != "cn" ]; then continue; fi
     if [ "$MODE" = "global" ] && [ "$tag" != "global" ]; then continue; fi
+    printf '%s|%s|%s\n' "$tag" "$name" "$url"
+done > "$FILTERED"
 
-    ms=$(bench_one "$url") || {
+while IFS='|' read -r tag name url; do
+    [ -z "$name" ] && continue
+    (
+        bps=$(bench_one "$url") || bps=0
+        [ -z "$bps" ] && bps=0
+        printf '%s|%s|%s|%s\n' "$bps" "$tag" "$name" "$url" \
+            > "$RESULT_DIR/$(printf '%s' "$name" | tr ' /' '__')"
+    ) &
+done < "$FILTERED"
+wait
+rm -f "$FILTERED"
+
+RESULT_FILE=$(mktemp "${TMPDIR:-/tmp}/rkp_mirrors.XXXXXX") || die "mktemp 失败 / failed"
+cat "$RESULT_DIR"/* > "$RESULT_FILE" 2>/dev/null
+rm -rf "$RESULT_DIR"
+# 按速度降序 / sort by speed, fastest first
+sort -t'|' -k1,1 -nr "$RESULT_FILE" -o "$RESULT_FILE" 2>/dev/null || true
+
+printf '%s%-4s %-18s %-16s %s%s\n' "$D" "" "镜像 / mirror" "速度 / speed" "URL" "$N"
+
+while IFS='|' read -r bps tag name url; do
+    [ -z "$name" ] && continue
+    if [ "${bps:-0}" -le 0 ] 2>/dev/null; then
         printf '     %s%s%s\n' "$name" "${R}  失败 / unreachable${N}" "$url"
         continue
-    }
-
+    fi
     # 名称部分按字节宽度补空格（UTF-8 下中文 3 字节，约等于 2 列）
     # Pad by byte width: in UTF-8 a CJK char is 3 bytes, roughly 2 columns.
     _blen=$(printf '%s' "$name" | wc -c | tr -d ' ')
     _pad=$(( 26 - _blen ))
     [ "$_pad" -lt 1 ] && _pad=1
     _sp=$(printf '%*s' "$_pad" '')
-    printf '     %s%s%s%5s ms%s   %s\n' "$name" "$_sp" "$G" "$ms" "$N" "$url"
-    echo "$ms|$tag|$name|$url" >> "$RESULT_FILE"
-done
+    _kb=$(( bps / 1024 ))
+    printf '     %s%s%s%6s KB/s%s   %s\n' "$name" "$_sp" "$G" "$_kb" "$N" "$url"
+done < "$RESULT_FILE"
 
 # 选出最快 / pick the fastest
 if [ -s "$RESULT_FILE" ]; then
-    # 按延迟升序取第一行 / take the lowest-latency line
-    _best=$(sort -n "$RESULT_FILE" | head -1)
-    BEST_MS=$(echo "$_best" | cut -d'|' -f1)
-    BEST_TAG=$(echo "$_best" | cut -d'|' -f2)
-    BEST_NAME=$(echo "$_best" | cut -d'|' -f3)
-    BEST_URL=$(echo "$_best" | cut -d'|' -f4)
+    _best=$(awk -F'|' '$1 > 0 { print; exit }' "$RESULT_FILE")
+    if [ -n "$_best" ]; then
+        BEST_SPEED=$(echo "$_best" | cut -d'|' -f1)
+        BEST_TAG=$(echo "$_best" | cut -d'|' -f2)
+        BEST_NAME=$(echo "$_best" | cut -d'|' -f3)
+        BEST_URL=$(echo "$_best" | cut -d'|' -f4)
+    fi
 fi
 
 echo
@@ -226,23 +269,23 @@ echo
 if [ -n "$FORCED_MIRROR" ]; then
     BEST_URL="$FORCED_MIRROR"
     BEST_NAME="手动指定 / manual"
-    BEST_MS="?"
+    BEST_SPEED="?"
     ok "使用指定源 / using manual mirror: $BEST_URL"
 elif [ -z "$BEST_URL" ]; then
     warn "所有镜像均不可用，保持现有配置 / no mirror reachable, keeping current config"
     rm -f "$RESULT_FILE"
     exit 1
 else
-    ok "最快 / fastest: $BEST_NAME (${BEST_MS} ms)"
+    ok "最快 / fastest: $BEST_NAME ($(( BEST_SPEED / 1024 )) KB/s)"
 fi
 
-# 保留按延迟排序的完整候选表，供失败时逐个回退。
-# Keep the full latency-sorted candidate list so we can fall back in order.
+# 保留按速度排序的完整候选表，供失败时逐个回退。
+# Keep the speed-sorted candidate list so we can fall back in order.
 CAND_FILE=$(mktemp "${TMPDIR:-/tmp}/rkp_cand.XXXXXX") || die "mktemp 失败 / failed"
 if [ -n "$FORCED_MIRROR" ]; then
     echo "?|manual|手动指定 / manual|$FORCED_MIRROR" > "$CAND_FILE"
 elif [ -s "$RESULT_FILE" ]; then
-    sort -n "$RESULT_FILE" > "$CAND_FILE"
+    cp "$RESULT_FILE" "$CAND_FILE"
 fi
 rm -f "$RESULT_FILE"
 
@@ -288,27 +331,42 @@ fi
 ROOT_LIST="$PREFIX_DIR/etc/apt/sources.list.d/root.list"
 
 # 把某个镜像写进 sources.list / write one mirror into sources.list
+#
+# 用 sed -i 就地替换：只改 deb 那一行，保留用户自己加的内容，也比整文件
+# 重写快。替换后把生效的那一行打出来，用户能直接看到换了什么。
+# Uses sed -i in place: only the deb line is touched, any extra lines the user
+# added are preserved, and it is faster than regenerating the whole file. The
+# active line is printed so the change is visible.
 write_sources() {
     _base="${1%/}"
     _name="$2"
-    _ms="$3"
-    cat > "$SOURCES" <<EOF
-# 由 rkp-toolkit/setup.sh 生成 / generated by rkp-toolkit setup.sh
-# 时间 / time : $STAMP
-# 镜像 / mirror: $_name ($_ms ms)
-# 恢复原始配置 / restore original: sh setup.sh --restore
+    _speed="${3:-0}"
+    _line="deb $_base/termux-main/ stable main"
 
-deb $_base/termux-main/ stable main
-EOF
+    # 标记行：避免下次把本工具写的配置当成"原始配置"备份
+    # Marker line, so a later run does not back up our own config as pristine.
+    if [ -f "$SOURCES" ] && ! grep -q "rkp-toolkit/setup.sh" "$SOURCES" 2>/dev/null; then
+        sed -i '1i # 由 rkp-toolkit/setup.sh 生成 / generated by rkp-toolkit setup.sh' "$SOURCES"
+    fi
+
+    if [ -f "$SOURCES" ] && grep -qE '^[[:space:]]*deb[[:space:]].*termux-main' "$SOURCES" 2>/dev/null; then
+        sed -i -E "s@^[[:space:]]*deb[[:space:]].*termux-main.*@$_line@" "$SOURCES"
+    else
+        printf '%s\n' "$_line" >> "$SOURCES"
+    fi
+
+    say "    生效的源 / active source: $_line"
+
     echo "$_name|$_base|$STAMP" > "$SOURCES.rkp.current" 2>/dev/null || true
 
     # root-repo 的 drop-in 也要指向同一镜像 / point root-repo at the same mirror
     if [ -f "$ROOT_LIST" ]; then
         [ -f "$ROOT_LIST.rkp.bak" ] || cp "$ROOT_LIST" "$ROOT_LIST.rkp.bak" 2>/dev/null || true
-        cat > "$ROOT_LIST" <<EOF
-# 由 rkp-toolkit/setup.sh 生成 / generated by rkp-toolkit setup.sh
-deb $_base/termux-root/ root stable
-EOF
+        if grep -qE '^[[:space:]]*deb[[:space:]].*termux-root' "$ROOT_LIST" 2>/dev/null; then
+            sed -i -E "s@^[[:space:]]*deb[[:space:]].*termux-root.*@deb $_base/termux-root/ root stable@" "$ROOT_LIST"
+        else
+            printf 'deb %s/termux-root/ root stable\n' "$_base" >> "$ROOT_LIST"
+        fi
     fi
 }
 
@@ -344,9 +402,28 @@ APT_LOG="$APT_LOG_DIR/rkp_apt.log"
 # If the log cannot be created, discard it; a failed redirect must not abort us.
 : > "$APT_LOG" 2>/dev/null || APT_LOG=/dev/null
 
+# 输出最后几行，让用户看到 apt 到底做了什么
+# Show the last few lines so the user can see what apt actually did.
+show_apt_tail() {
+    [ -s "$APT_LOG" ] || return 0
+    tail -n "${1:-3}" "$APT_LOG" 2>/dev/null | while IFS= read -r _l; do
+        printf '      %s\n' "$_l"
+    done
+}
+
 try_index() {
-    if pkg update -y >>"$APT_LOG" 2>&1; then return 0; fi
-    if apt update >>"$APT_LOG" 2>&1; then return 0; fi
+    : > "$APT_LOG" 2>/dev/null || APT_LOG=/dev/null
+    # apt update 直接走，比 pkg update 少一层包装；失败再退回 pkg update。
+    # apt update directly (one less wrapper than pkg update); fall back to
+    # pkg update on failure.
+    if apt update >>"$APT_LOG" 2>&1; then
+        show_apt_tail 3
+        return 0
+    fi
+    if pkg update -y >>"$APT_LOG" 2>&1; then
+        show_apt_tail 3
+        return 0
+    fi
     return 1
 }
 
@@ -404,7 +481,7 @@ while IFS='|' read -r _cms _ctag _cname _curl; do
         INDEX_OK=1
         BEST_NAME="$_cname"
         BEST_URL="$_curl"
-        BEST_MS="$_cms"
+        BEST_SPEED="$_cms"
         ok "索引已更新 / index updated（$_cname）"
         break
     fi

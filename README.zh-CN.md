@@ -12,6 +12,7 @@
 | 章节 | 说明 |
 |---|---|
 | [支持情况](#支持情况) | **先看这个**：哪些设备实测可用 |
+| [已知问题](#已知问题) | **ColorOS / 澎湃 OS 17 无法签发** |
 | [前置要求](#前置要求) | Termux 版本、root、网络 |
 | [快速开始](#快速开始) | 下载 Release 即可用 |
 | [从源码构建](#从源码构建) | 改代码或自行审计 |
@@ -44,6 +45,39 @@
 
 后两台失败**不是本工具的缺陷**：只要有一台未改动的设备成功，就说明工具链
 本身正常。
+
+---
+
+## 已知问题
+
+### 厂商系统已开始封堵 RKP 签发
+
+部分厂商系统已经**封堵了本工具使用的签发通道**。在这类设备上，无论工具怎么
+改都无法签发——这不是本工具的缺陷。
+
+| 系统 | Android 版本 | 状态 |
+|---|---|---|
+| ColorOS | 17 | **已修复 — 无法签发**（OPPO、一加） |
+| realme UI | 17 | **未确认**——真我使用的是基于 ColorOS 的改版系统，不能因为 ColorOS 17 已修复就断定真我也修复了 |
+| 澎湃 OS / HyperOS | 17 | **已修复 — 无法签发**（小米、红米） |
+
+### Android 12+ 只是理论范围
+
+「支持 Android 12 及以上」是**理论上的范围**。某台设备到底能不能用，只能以
+实际测试为准，真正可用的区间可能比较小。会影响结果的因素包括：
+
+- 厂商系统层面的修复（见上）
+- Google 补丁层面的修复与签发服务器策略变化
+- 设备自身的系统版本与 RKP HAL 实现
+- 解锁 bootloader 带来的副作用
+
+今天能用的设备，系统更新之后可能就不能用了。
+
+### 解锁与物理熔断
+
+解锁 bootloader 可能留下永久性副作用。部分厂商（如三星）解锁会**物理熔断**，
+可能永久影响认证状态；而 OPPO、一加、真我、小米、红米、ROG 等**不是**物理
+熔断。
 
 ---
 
@@ -81,14 +115,29 @@ echo $TERMUX_VERSION
 
 | 要求 | 说明 |
 |---|---|
-| Android 12 或更高 | 需要 RKP HAL |
+| Android 12 或更高 | 需要 RKP HAL —— **理论范围，见[已知问题](#已知问题)** |
 | 已 root | 调用 RKP HAL 需要 root |
 | 能访问 Google | `remoteprovisioning.googleapis.com` |
 
 ### 网络受限时
 
-**默认会先并发探测两条通道，然后选更快的那条。** 直连被墙时最多等 5 秒，
-代理一有响应就会切过去，不需要额外配置。
+**默认先试直连。** 如果能访问 Google 官方地址，就直接用它，连代理都不会去测。
+只有直连失败时，才去测代理并选最快的那条。不需要额外配置。
+
+```
+[i] 网络探测 / network probe
+[i]     直连 / direct        148 ms  699 bytes
+[OK] → 使用直连（更快）/ using direct (148 ms)
+```
+
+直连被墙时：
+
+```
+[i] 网络探测 / network probe
+[i]     直连 / direct       5003 ms  失败 / failed
+[i]     代理 / micloud       279 ms  699 bytes
+[OK] → 使用 micloud 代理（更快）/ using micloud (279 ms)
+```
 
 也可以显式指定：
 
@@ -97,16 +146,6 @@ echo $TERMUX_VERSION
 ./issue.sh --proxy direct      # 只用直连
 ./issue.sh --proxy micloud     # 强制走小米代理
 RKP_SERVER=https://deviceapi.micloud.xiaomi.net/proxyGoogle ./issue.sh
-```
-
-加 `--proxy auto` 会分别对两条通道发起一次真实的 `fetchEekChain` 请求并计时，
-然后选更快的那条：
-
-```
-[i] 网络探测 / network probe
-[i]     直连 / direct        148 ms  699 bytes
-[i]     代理 / micloud       279 ms  699 bytes
-[OK] → 使用直连（更快）/ using direct (148 ms)
 ```
 
 `micloud` 指向 `https://deviceapi.micloud.xiaomi.net/proxyGoogle`，这是小米设备
@@ -287,8 +326,10 @@ for k in [b'generateCertificateRequestV2', b'RKP_CALLER_UID', b'strongbox']:
 
 ### 测速原理
 
-对每个候选镜像测量 `$base/termux-main/dists/stable/Release` 的往返时间，
-选出最快的。延迟在设备侧测，不同网络结果不同。
+测的是**下载速度**而不是延迟：对每个候选镜像并发拉取
+`$base/termux-main/dists/stable/main/binary-aarch64/Packages.gz` 的前 32KB，
+选最快的。延迟低不代表带宽大，所以以真实下载速度为准。每次测速最多 8 秒，
+也不会完整下载文件。
 
 ### 写入的内容
 

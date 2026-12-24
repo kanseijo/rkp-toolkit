@@ -1,0 +1,133 @@
+name: "问题反馈 / Bug report"
+description: "签发失败、报错或其他问题 / Provisioning failure, errors, or other issues"
+title: "[Bug] "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        ### 提交前请先看 / Read this first
+
+        - **先读 README 的「重要声明」和「已知问题」**，很多失败是设备或系统层面的，不是本工具的问题。
+          **Read the Important Notice and Known Issues sections of the README first.**
+          Many failures come from the device or the OS, not from this tool.
+        - 请把**标题**写成：`[设备名] 一句话概括`，例如 `[OnePlus Ace 6] fetchEekChain 超时`。
+          **Title format:** `[Device] one-line summary`, e.g. `[OnePlus Ace 6] fetchEekChain timeout`.
+        - 附件里的 **`debug.txt` 是最重要的信息**，请尽量贴出来或直接上传。
+          **`debug.txt` is the most important artifact**; paste it or attach the file.
+
+  - type: input
+    id: phone_name
+    attributes:
+      label: "手机名字 / Phone name"
+      description: "例如：一加 Ace 6 / e.g. OnePlus Ace 6"
+      placeholder: "OnePlus Ace 6 / 一加 Ace 6"
+    validations:
+      required: true
+
+  - type: input
+    id: model
+    attributes:
+      label: "手机型号 / Model"
+      description: "`getprop ro.product.model`，例如 PLQ110"
+      placeholder: "PLQ110"
+    validations:
+      required: true
+
+  - type: input
+    id: factory_android
+    attributes:
+      label: "出厂安卓版本 / Factory Android version"
+      description: "设备出厂时的 Android 版本 / Android version the device shipped with"
+      placeholder: "15"
+    validations:
+      required: true
+
+  - type: input
+    id: current_android
+    attributes:
+      label: "当前安卓版本 / Current Android version"
+      description: "`getprop ro.build.version.release`"
+      placeholder: "16"
+    validations:
+      required: true
+
+  - type: input
+    id: kernel
+    attributes:
+      label: "安卓内核版本号 / Android kernel version"
+      description: "`uname -r`"
+      placeholder: "6.6.118-android15-8-..."
+    validations:
+      required: true
+
+  - type: dropdown
+    id: tee_reflashed
+    attributes:
+      label: "是否刷写过 TEE / Was the TEE flashed?"
+      description: "是否单独刷写过 TEE 分区 / whether the TEE partition was flashed separately"
+      options:
+        - "否 / No"
+        - "是 / Yes"
+        - "不确定 / Not sure"
+    validations:
+      required: true
+
+  - type: dropdown
+    id: unofficial_rom
+    attributes:
+      label: "是不是非官方系统 / Non-official ROM?"
+      description: "是否使用第三方 ROM、移植包或修改过的系统 / custom ROM, port, or modified system"
+      options:
+        - "否 / No（官方系统 / official ROM）"
+        - "是 / Yes（第三方或移植 / custom or ported）"
+        - "不确定 / Not sure"
+    validations:
+      required: true
+
+  - type: input
+    id: os_version
+    attributes:
+      label: "系统版本 / OS version"
+      description: "例如：ColorOS 17、HyperOS 3、OxygenOS 16 / e.g. ColorOS 17, HyperOS 3"
+      placeholder: "ColorOS 17"
+    validations:
+      required: true
+
+  - type: textarea
+    id: description
+    attributes:
+      label: "问题描述 / Description"
+      description: "做了什么、期望什么、实际发生了什么 / what you did, expected, and what happened"
+      placeholder: |
+        1. 运行了 ./issue.sh
+        2. 期望输出 keybox.xml
+        3. 实际报错：...
+    validations:
+      required: true
+
+  - type: textarea
+    id: termux_output
+    attributes:
+      label: "Termux 输出内容 / Termux output"
+      description: "粘贴完整输出，或附截图 / paste the full output, or attach screenshots"
+      render: text
+    validations:
+      required: true
+
+  - type: textarea
+    id: debug_txt
+    attributes:
+      label: "debug.txt"
+      description: "请粘贴 debug.txt 的内容，或把它作为文件拖进来 / paste debug.txt or attach the file"
+      render: text
+    validations:
+      required: true
+
+  - type: textarea
+    id: extra
+    attributes:
+      label: "其他信息 / Anything else"
+      description: "可选 / optional"
+    validations:
+      required: false
