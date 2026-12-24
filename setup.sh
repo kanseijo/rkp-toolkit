@@ -651,26 +651,45 @@ else
 fi
 
 # 到 Google RKP 服务的连通性 / reachability of the Google RKP service
+#
+# 直连最多等 15 秒；不通再测小米代理。issue.sh 探测过的话会通过 RKP_SERVER
+# 传进来，这里直接复用，不重复探测。
+# Direct for at most 15s, then the Xiaomi proxy. If issue.sh already probed,
+# it passes the result in RKP_SERVER and this is reused without probing again.
+rkp_probe_server() {
+    for _b in "https://remoteprovisioning.googleapis.com" \
+              "https://deviceapi.micloud.xiaomi.net/proxyGoogle"; do
+        _code=$(curl -s -o /dev/null -w "%{http_code}" -m 15 -X POST \
+                    -H "Content-Type: application/cbor" --data-binary "" \
+                    "$_b/v1:fetchEekChain" 2>/dev/null) || _code=""
+        case "$_code" in
+            2*|4*) printf '%s\n' "$_b"; return 0 ;;
+        esac
+    done
+    return 1
+}
+
 say "测试 RKP 服务器连通性 / testing RKP server reachability"
-_rtt=$(curl -s -o /dev/null -w "%{http_code} %{time_total}" -m 12 \
-       -X POST \
-       -H "Content-Type: application/cbor" \
-       --data-binary @/dev/null \
-       "https://remoteprovisioning.googleapis.com/v1:fetchEekChain" 2>/dev/null) || _rtt=""
-if [ -n "$_rtt" ]; then
-    _code=${_rtt%% *}; _t=${_rtt##* }
-    # 400/403 都说明网络通（只是请求体不合法）
-    # A 400/403 still means the network path works (only the body was invalid).
-    case "$_code" in
-        2*|4*) ok "RKP 服务器可达 / reachable (HTTP $_code, ${_t}s)" ;;
-        *)     warn "RKP 服务器返回 HTTP $_code，网络可能受限 / network may be restricted" ;;
-    esac
+if [ -n "${RKP_SERVER:-}" ]; then
+    ok "使用已探测的服务器 / using probed server: $RKP_SERVER"
 else
-    warn "无法连接 RKP 服务器 / cannot reach the RKP server"
-    dim "检查网络 / check your network"
-    say "如在受限网络，用反向代理 / on a restricted network, use the proxy:"
-    dim "  sh issue.sh --proxy auto      # 测速后自动选 / probe and pick"
-    dim "  sh issue.sh --proxy micloud   # 强制走小米通道 / force the Xiaomi route"
+    _srv=$(rkp_probe_server) || _srv=""
+    if [ -n "$_srv" ]; then
+        RKP_SERVER="$_srv"
+        export RKP_SERVER
+        if [ "$_srv" = "https://remoteprovisioning.googleapis.com" ]; then
+            ok "RKP 服务器可达（直连）/ reachable (direct)"
+        else
+            warn "直连不可达，改用小米代理 / direct unreachable, using the Xiaomi proxy"
+            ok "代理可用 / proxy reachable: $_srv"
+        fi
+    else
+        warn "无法连接 RKP 服务器 / cannot reach the RKP server"
+        dim "检查网络 / check your network"
+        say "如在受限网络，用反向代理 / on a restricted network, use the proxy:"
+        dim "  sh issue.sh --proxy auto      # 测速后自动选 / probe and pick"
+        dim "  sh issue.sh --proxy micloud   # 强制走小米通道 / force the Xiaomi route"
+    fi
 fi
 
 echo

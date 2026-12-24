@@ -329,16 +329,24 @@ def api_post(path, data, timeout=60):
         raise first
 
 
-def net_probe(timeout=5):
-    """探测签发服务器：直连可用就直接用，不再测代理。
-    Probe the signing server: if the direct route works it is used as-is and
-    the proxies are not tested at all.
+def net_probe(timeout=5, deadline=15):
+    """探测签发服务器：直连优先，每次探测硬上限 15 秒。
+    Probe the signing server: direct first, hard-capped at 15 seconds.
+
+    为什么要硬超时：urllib 的 timeout 不覆盖 DNS 解析，网络受限时
+    getaddrinfo 可能卡很久。这里用线程 + join(deadline) 强制截止，
+    超时就按失败处理，不再等。
+
+    urllib's timeout does not cover DNS resolution, which can hang for a long
+    time on restricted networks. A thread with join(deadline) enforces a hard
+    cutoff; past it the probe is treated as failed and we stop waiting.
 
     规则 / Rule:
-      1. 先测直连（Google 官方）/ probe the direct route (official Google) first
-      2. 直连成功 → 立即返回，不再测小米代理
-         direct works -> return immediately, do not probe the Xiaomi proxy
-      3. 直连失败 → 并发测各代理并选最快的
+      1. 先测直连（Google 官方），最多 15 秒
+         probe the direct route (official Google), 15s max
+      2. 直连成功 → 直接使用，不再测小米代理
+         direct works -> use it, do not probe the Xiaomi proxy
+      3. 直连失败 → 并发测代理并选最快的
          direct failed -> probe proxies concurrently and pick the fastest
 
     返回 / returns: [(名称, 基准 URL, 毫秒, 是否成功, 响应字节数), ...]
@@ -356,8 +364,22 @@ def net_probe(timeout=5):
             ms = int((time.monotonic() - t0) * 1000)
             return (ms, False, 0)
 
+    def probe_bounded(base, dl=deadline):
+        box = {}
+
+        def run():
+            box["r"] = probe(base, timeout)
+
+        t = threading.Thread(target=run, daemon=True)
+        t.start()
+        t.join(dl)
+        if "r" in box:
+            return box["r"]
+        # 超过硬上限：按失败处理，不再等 / past the deadline: treat as failed
+        return (int(dl * 1000), False, 0)
+
     # 1) 直连 / direct first
-    ms, ok, n = probe(SERVER_DEFAULT, timeout)
+    ms, ok, n = probe_bounded(SERVER_DEFAULT)
     out = [("direct", SERVER_DEFAULT, ms, ok, n)]
     if ok:
         return out
@@ -367,7 +389,9 @@ def net_probe(timeout=5):
     results = [None] * len(items)
 
     def work(idx, base):
-        results[idx] = probe(base, timeout)
+        # 代理探测给 10 秒，避免最坏情况下总耗时拖到 30 秒
+        # 10s for proxies so the worst case stays under 25s overall
+        results[idx] = probe_bounded(base, 10)
 
     threads = []
     for i, (_name, base) in enumerate(items):
@@ -375,7 +399,7 @@ def net_probe(timeout=5):
         t.start()
         threads.append(t)
     for t in threads:
-        t.join(timeout + 5)
+        t.join(deadline + 5)
 
     for i, (name, base) in enumerate(items):
         r = results[i] if results[i] else (0, False, 0)
@@ -1481,7 +1505,7 @@ def main():
         SERVER = a.server.rstrip("/")
         ALLOW_FALLBACK = False        # 用户指定了地址，不要擅自换
 
-    elif (a.proxy == "auto" or a.proxy is None) and a.cmd in ("all", "issue"):
+    elif (a.proxy == "auto" or a.proxy is None) and a.cmd in ("all", "issue") and not _env:
         # 只有需要联网的命令才测速 / only probe for commands that need the network
         # 测速择优 / pick the faster route
         say("网络探测 / network probe")
