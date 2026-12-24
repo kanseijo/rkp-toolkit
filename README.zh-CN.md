@@ -119,6 +119,17 @@ echo $TERMUX_VERSION
 | 已 root | 调用 RKP HAL 需要 root |
 | 能访问 Google | `remoteprovisioning.googleapis.com` |
 
+### 不要以 root 运行
+
+请用普通 Termux 用户执行——工具需要时会自己调用 `su`。以 root 运行可能：
+
+- 改变 `$HOME`（变成 root 的家目录或为空），输出目录跑到错误位置，
+  例如 `/rkp_out`，或相对路径落进 `rkp-toolkit` 目录
+- 让产物属主变成 root，普通 Termux 用户读不了 / 删不掉
+- 触发路径相关的异常报错和其他异常
+
+`issue.sh`、`install.sh`、`setup.sh`、`rkp_toolkit.py` 检测到 root 会立即退出。
+
 ### 网络受限时
 
 **默认先试直连。** 如果能访问 Google 官方地址，就直接用它，连代理都不会去测。

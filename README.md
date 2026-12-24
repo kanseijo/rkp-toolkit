@@ -124,6 +124,19 @@ echo $TERMUX_VERSION
 | rooted device | root is required to reach the RKP HAL |
 | Google reachable | `remoteprovisioning.googleapis.com` |
 
+### Do not run as root
+
+Run the scripts as the normal Termux user — the tool calls `su` itself when it
+needs to. Starting them as root can:
+
+- change `$HOME` (root's home, or empty), so the output directory lands in the
+  wrong place — e.g. `/rkp_out`, or a relative path inside `rkp-toolkit`
+- leave artifacts owned by root, unreadable to the normal Termux user
+- trigger path-related errors and other unexpected failures
+
+`issue.sh`, `install.sh`, `setup.sh` and `rkp_toolkit.py` exit immediately when
+started as root.
+
 ### Restricted networks
 
 **By default the tool tries the direct route first.** If the official Google

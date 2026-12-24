@@ -24,14 +24,23 @@
 set -e
 
 # ---- 不要以 root 运行 / do not run as root ----
-# 以 root 运行会让产物属主变成 root，后续普通用户读不了；
-# 而且工具内部本来就会按需调用 su。
-# Running as root leaves artifacts owned by root, unreadable to the normal
-# user; the tool already invokes su internally when it needs to.
+# 以 root 运行会改变 $HOME（输出目录跑偏）、让产物属主变成 root（普通用户
+# 读不了），还可能触发路径相关的异常。工具内部本来就会按需调用 su。
+# Running as root changes $HOME (output ends up in the wrong place), leaves
+# artifacts owned by root (unreadable to the normal user) and can trigger
+# path-related errors. The tool already invokes su internally when needed.
 if [ "$(id -u)" = "0" ]; then
     echo "[X] 请不要以 root 运行本脚本 / do not run this script as root" >&2
-    echo "    请用普通 Termux 用户执行 / run it as the normal Termux user" >&2
-    echo "    脚本内部会按需调用 su / su is invoked internally when needed" >&2
+    echo "    请用普通 Termux 用户执行，脚本内部会按需调用 su" >&2
+    echo "    Run it as the normal Termux user; su is invoked internally when needed" >&2
+    echo "    以 root 运行可能导致 / running as root can cause:" >&2
+    echo "      · \$HOME 变成 root 的家目录或为空，输出目录跑到错误位置" >&2
+    echo "        （例如 /rkp_out，或相对路径落进 rkp-toolkit 目录）" >&2
+    echo "        \$HOME becomes root's home or is empty, so output lands in the" >&2
+    echo "        wrong place (e.g. /rkp_out, or inside rkp-toolkit)" >&2
+    echo "      · 产物属主变成 root，普通 Termux 用户读不了 / 删不掉" >&2
+    echo "        artifacts are owned by root, unreadable to the normal user" >&2
+    echo "      · 出现路径相关的异常报错 / path-related errors and other failures" >&2
     exit 1
 fi
 

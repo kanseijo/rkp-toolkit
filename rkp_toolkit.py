@@ -1477,10 +1477,16 @@ def main():
     # user; the tool already invokes su internally when it needs to.
     if os.geteuid() == 0:
         die("请不要以 root 运行 / do not run as root\n"
-            "    请用普通 Termux 用户执行 / run it as the normal Termux user\n"
-            "    工具内部会按需调用 su / su is invoked internally when needed\n"
-            "    以 root 运行会导致文件属主错误等问题 / "
-            "running as root causes ownership problems")
+            "    请用普通 Termux 用户执行，工具内部会按需调用 su\n"
+            "    Run it as the normal Termux user; su is invoked internally when needed\n"
+            "    以 root 运行可能导致 / running as root can cause:\n"
+            "      · $HOME 变成 root 的家目录或为空，输出目录跑到错误位置\n"
+            "        （例如 /rkp_out，或相对路径落进 rkp-toolkit 目录）\n"
+            "        $HOME becomes root's home or is empty, so output lands in the\n"
+            "        wrong place (e.g. /rkp_out, or inside rkp-toolkit)\n"
+            "      · 产物属主变成 root，普通 Termux 用户读不了 / 删不掉\n"
+            "        artifacts are owned by root, unreadable to the normal user\n"
+            "      · 出现路径相关的异常报错 / path-related errors and other failures")
 
     ap = argparse.ArgumentParser(description="RKP 签发工具链")
     ap.add_argument("cmd", nargs="?", default="all",
